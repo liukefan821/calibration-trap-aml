@@ -1,0 +1,19 @@
+[package]
+name = "onchain-ingest"
+version = "0.1.0"
+edition = "2021"
+description = "Fetch Ethereum transactions for seed addresses and emit a graph edge list."
+
+[dependencies]
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }
+reqwest = { version = "0.12", features = ["json", "rustls-tls"], default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+csv = "1"
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+dotenvy = "0.15"
+
+# When you later scale to full-node ingestion (no per-address explorer API), add:
+#   alloy = { version = "1", features = ["full"] }
+# alloy is the current standard for Rust+Ethereum; ethers-rs is deprecated.

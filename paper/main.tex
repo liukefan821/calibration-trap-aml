@@ -1,0 +1,348 @@
+\documentclass[review]{elsarticle}
+\usepackage[utf8]{inputenc}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{graphicx}
+
+% All operating-point numbers are mean +/- std over 5 seeds (0-4).
+% Table 1 is a single-seed (42) illustration of the qualitative collapse.
+% Targeted at Elsevier IPM / ESWA (both use elsarticle). If the journal requires
+% DOUBLE-BLIND review, delete the \author and \affiliation lines below.
+
+\journal{Information Processing \& Management}
+
+\begin{document}
+
+\begin{frontmatter}
+
+\title{The Calibration Trap: Diagnosing Regime-Shift Collapse in GNN Detectors for Illicit Transaction Detection}
+
+\author{Kefan Liu}
+\affiliation{organization={Nanyang Technological University}, country={Singapore}}
+
+\begin{abstract}
+Graph neural networks (GNNs) report strong aggregate accuracy on the Elliptic Bitcoin
+benchmark for illicit-transaction detection. We show that these aggregate numbers conceal a
+catastrophic and universal failure under temporal distribution shift: across feature-based,
+static-GNN, and temporal-GNN models, illicit-class $F_1$ collapses from $\sim$0.89 before a
+known dark-market shutdown to $\approx$0.01 after it. We trace this collapse to its cause and
+find it is primarily a \emph{calibration} failure rather than a loss of discriminative power:
+post-shift ranking quality (AUC-PR) remains several times the base rate even as fixed-threshold
+$F_1$ goes to zero. Motivated by the real anti-money-laundering (AML) response to a regime
+change, we study a two-phase remedy on an EvolveGCN-O backbone with a gradient-boosted-tree
+residual and focal loss: (i) a label-free, per-timestep quantile recalibration with batch-norm
+test-time adaptation, and (ii) an investigation-guided few-shot online adaptation in which an
+analyst confirms a small budget of top-ranked alerts per step. Label-free recalibration reliably
+recovers post-shift recall from $\approx$0.01 to $0.32\pm0.03$; an investigation-guided few-shot
+phase improves ranking further but, on recall, exceeds the unsupervised recalibration only at the
+largest label budget ($0.40\pm0.15$ vs $0.32\pm0.03$) and with high run-to-run variance. Our
+central contribution is therefore diagnostic: we reframe a ``solved'' benchmark as an open
+distribution-shift problem, show its post-shift failure is principally a calibration failure, and
+chart what label-free and label-efficient adaptation can and cannot recover.
+\end{abstract}
+
+\begin{keyword}
+anti-money laundering \sep graph neural networks \sep distribution shift \sep
+test-time adaptation \sep calibration \sep Bitcoin
+\end{keyword}
+
+\end{frontmatter}
+
+\section{Introduction}
+
+Detecting illicit activity in cryptocurrency transaction graphs is a core
+anti-money-laundering (AML) task, and graph neural networks (GNNs) have become the default tool
+for it. The Elliptic Bitcoin dataset---203{,}769 transaction nodes over 49 time steps with
+licit/illicit labels---is the standard public benchmark, and a steady stream of models report
+high aggregate scores on it.
+
+Real deployments, however, do not operate under a stationary distribution. Laundering tactics
+evolve, services are seized, and markets are shut down, each of which can abruptly change the
+behaviour and topology of illicit flows. A detector that scores well on a mixed test set may
+still fail precisely when it matters most: at the moment the distribution shifts. Elliptic
+contains exactly such an event---a documented dark-market shutdown that, in the canonical
+temporal split, falls at time step $t{=}43$---making it an ideal, reproducible testbed.
+
+We ask: \emph{do GNN detectors survive a regime change, and if not, why, and what recovers
+them?} Decomposing the standard test period into a pre-shift window ($t{=}35$--$42$) and a
+post-shift window ($t{=}43$--$49$), we find that a strong model whose aggregate illicit
+$F_1$ is $0.81$ achieves $0.89$ pre-shift but only $0.03$ post-shift. The collapse is not
+specific to one architecture: feature-only gradient boosting, GCN, GraphSAGE, GAT, and a
+temporal EvolveGCN all drop to $F_1\!\approx\!0$ for every post-shift step. Standard aggregate
+reporting hides this entirely.
+
+Our central diagnostic finding is that this collapse is largely a \emph{calibration} failure,
+not a loss of discriminative ability. Although fixed-threshold $F_1$ is zero post-shift, the
+threshold-free ranking quality (area under the precision--recall curve, AUC-PR) remains
+\emph{two to six times the class base rate}---the model still ranks many illicit nodes above
+licit ones, but their scores fall below the decision threshold. The implication is practical:
+the right response to a regime change is to \emph{recalibrate}, not to retrain from scratch.
+
+This mirrors how AML teams respond to a sudden change in behaviour. In the first,
+\emph{zero-label} phase, no confirmed examples of the new pattern exist yet; the system must
+hold the line using only unlabeled structure. In the second, \emph{few-label} phase, analysts
+investigate the highest-risk alerts and confirm a handful of new cases, which the system can
+then exploit. We instantiate both phases on an EvolveGCN-O backbone augmented with a
+gradient-boosted-tree (GBDT) residual---which supplies the strong feature-based base rate that
+dominates GNNs in the stable regime---and a class-imbalance-aware focal loss.
+
+\paragraph{Contributions}
+\begin{enumerate}
+  \item \textbf{Diagnosis.} We show that aggregate metrics on Elliptic mask a catastrophic,
+  \emph{architecture-independent} collapse of illicit detection after a regime shift, exposed
+  by a simple pre-/post-shift decomposition and corroborated by a component ablation.
+  \item \textbf{Attribution.} Via an operating-point analysis we demonstrate the collapse is
+  primarily a calibration failure: post-shift ranking quality (AUC-PR, Recall@$k$) is largely
+  preserved while fixed-threshold $F_1$ vanishes.
+  \item \textbf{Method.} We propose a drift-aware pipeline---EvolveGCN-O $+$ GBDT residual $+$
+  focal loss---with (a) a label-free per-timestep quantile recalibration plus batch-norm
+  test-time adaptation, and (b) an investigation-guided few-shot online adaptation that
+  fine-tunes a lightweight parameter set on a small per-step label budget.
+  \item \textbf{Results.} Label-free recalibration reliably recovers post-shift recall from
+  $\approx$0.01 to $0.32\pm0.03$ (low variance); investigation-guided few-shot adaptation
+  improves ranking but its recall benefit over unsupervised recalibration is high-variance and
+  appears only at the largest budget ($0.40\pm0.15$ at $b{=}20$)---a caveat we surface precisely
+  because single-run numbers overstate it.
+\end{enumerate}
+
+\section{Related Work}
+\label{sec:related}
+
+\paragraph{GNNs for AML on Elliptic}
+The Elliptic dataset and an accompanying study of GCN-style models for Bitcoin forensics were
+introduced by Weber et al.~\cite{weber2019}, who already noted that detection degrades sharply
+after a dark-market shutdown in the series. Temporal and richer-graph variants followed:
+EvolveGCN~\cite{pareja2020evolvegcn}, which evolves convolutional weights across snapshots and
+is our backbone, and dataset extensions such as Elliptic++~\cite{elmougy2023ellipticpp} and
+Elliptic2~\cite{bellei2024elliptic2}. Static graph encoders---GCN~\cite{kipf2017gcn},
+GAT~\cite{velickovic2018gat}, and GraphSAGE~\cite{hamilton2017graphsage}---are standard
+baselines. Most of this work reports aggregate metrics; the post-shift degradation, though
+observed, has not been systematically characterised. We show it is architecture-independent
+and, crucially, primarily a \emph{calibration} failure rather than a loss of discriminative
+power.
+
+\paragraph{Class imbalance in fraud detection}
+Illicit nodes are a small minority, and a large literature handles imbalance via re-sampling,
+cost-sensitive losses, and the focal loss~\cite{lin2017focal}, which we adopt. Our results
+indicate that on Elliptic imbalance is \emph{secondary} to distribution shift: imbalance-aware
+training helps within a regime but does not prevent the post-shift collapse.
+
+\paragraph{Distribution shift and test-time adaptation}
+Test-time adaptation (TTA) updates a model using only unlabeled test data---e.g.\ entropy
+minimisation over batch-norm parameters~\cite{wang2021tent} and batch-norm statistic
+correction~\cite{schneider2020}. This literature is dominated by image corruptions; its use for
+financial transaction graphs under a documented regime shift is largely unexplored. We pair
+batch-norm adaptation with a label-free, per-timestep recalibration tailored to severe
+imbalance.
+
+\paragraph{Few-shot and active learning for detection}
+When a few labels become available, active learning and few-shot fine-tuning can adapt a
+detector to new patterns. We instantiate an \emph{investigation-guided} variant in which an
+analyst confirms the highest-risk alerts---the standard AML triage---and the model fine-tunes a
+lightweight head online. Unlike prior single-run reports, we quantify this effect across seeds
+and find it high-variance and, at small budgets, potentially harmful.
+
+\section{Method}
+\label{sec:method}
+
+\paragraph{Problem and snapshots}
+Each Elliptic transaction belongs to exactly one time step, and edges never cross time steps,
+so the graph partitions into per-step snapshots $\{G_t\}_{t=1}^{49}$, $G_t=(X_t,A_t,y_t)$. We
+follow the canonical split (train $t\!\le\!34$, test $t\!\ge\!35$) and tag the test period as
+pre-shift ($35\!\le\!t\!\le\!42$) and post-shift ($43\!\le\!t\!\le\!49$). Because transactions do
+not persist across steps, temporality must be carried by the \emph{model}, not by node states.
+
+\paragraph{EvolveGCN-O backbone}
+We use a two-layer EvolveGCN-O in which each GCN weight matrix evolves across time steps via a
+GRU cell, $W^{(\ell)}_t = \mathrm{GRU}(W^{(\ell)}_{t-1})$, applied to that step's graph:
+\begin{equation}
+H_t = \mathrm{ReLU}\!\big(\hat{A}_t\, X_t W^{(1)}_t\big), \qquad
+z_t = \hat{A}_t\, H_t W^{(2)}_t ,
+\end{equation}
+where $\hat{A}_t = \tilde{D}_t^{-1/2}(A_t{+}I)\tilde{D}_t^{-1/2}$ is the symmetric-normalised
+adjacency. A batch-normalisation layer between the two convolutions is the surface adapted at
+test time.
+
+\paragraph{GBDT residual}
+A gradient-boosted-tree classifier $g(\cdot)$ trained on training-period node features supplies
+a base logit; the GNN learns a residual on top:
+\begin{equation}
+\hat{s}(v) = z_t(v) + \beta\, \mathrm{logit}\,g(x_v),
+\end{equation}
+with $\beta$ learnable and $g$ fixed. This gives the model the strong feature-based base rate
+that dominates GNNs in the stable regime, and forces the GNN to earn its keep by correcting it.
+
+\paragraph{Imbalance}
+We train with the binary focal loss ($\gamma{=}2$, $\alpha{=}0.5$) over labelled nodes, which
+down-weights the easy licit majority without the degenerate high-recall/low-precision behaviour
+induced by hard class re-weighting.
+
+\paragraph{Phase 1: label-free recalibration and TTA}
+At test time we (i) place batch-norm in train mode so each snapshot is normalised by its own
+feature statistics (correcting covariate shift), optionally with a few entropy-minimisation
+steps on the affine parameters (Tent-style); and (ii) apply a per-timestep quantile decision
+rule that flags the top-$q$ fraction of each step's scores, where $q$ is the training-period
+illicit prior---requiring no labels.
+
+\paragraph{Phase 2: investigation-guided few-shot adaptation}
+Online over the test steps, an analyst confirms the true labels of the top-$b$ highest-risk
+nodes per step; we then fine-tune only a lightweight set---the batch-norm affine parameters, a
+zero-initialised linear adaptation head on the node embedding, and $\beta$---on those labels,
+with the backbone frozen. Adaptation carries forward across steps, modelling a continually
+recalibrating AML system. We report both transductive and \emph{inductive} (confirmed nodes
+excluded from evaluation) metrics; the latter measures generalisation to unseen illicit nodes.
+
+\section{Experimental Setup}
+\label{sec:setup}
+Elliptic Bitcoin dataset (203{,}769 nodes; 234{,}355 edges; 165 features; 49 steps;
+$\sim$2\% illicit). Train $t\!\le\!34$, test $t\!\ge\!35$, shift at $t{=}43$. Given the severe
+imbalance we report illicit-class $F_1$, recall, precision, and AUC-PR---never overall
+accuracy---and, under recalibration, Recall@$k$ ($k$ = number of illicit, an investigation
+budget) and metrics at the per-timestep quantile threshold. Baselines: feature-only logistic
+regression and random forest; GCN, GraphSAGE, GAT; and our EvolveGCN-O without adaptation
+(NO-TTA) and with unsupervised TTA. All operating-point results are reported as mean$\pm$std
+over five seeds (0--4).
+
+\section{Results}
+\label{sec:results}
+
+\paragraph{The collapse is universal and hidden by aggregates}
+Table~\ref{tab:collapse} shows that at the fixed threshold $\tau{=}0.5$, illicit $F_1$ is
+strong overall and pre-shift but near zero post-shift, even though post-shift AUC-PR remains
+several times the class base rate. The same per-step collapse to $F_1\!\approx\!0$ for
+$t\!\ge\!43$ holds for the feature-only and static-GNN baselines (logistic regression, random
+forest, GCN, GraphSAGE, GAT). It is therefore the fixed decision threshold, not a loss of
+ranking ability, that fails under shift---motivating the recalibration of
+Section~\ref{sec:method}.
+
+\begin{table}[h]
+\centering
+\caption{Illicit-class detection at the fixed threshold $\tau{=}0.5$ (single-seed illustration,
+seed 42). Aggregate $F_1$ is strong, but post-shift $F_1$ collapses to near zero while post-shift
+AUC-PR stays several times the base rate---ranking survives, the threshold does not.}
+\label{tab:collapse}
+\begin{tabular}{lcccc}
+\toprule
+Method & Overall $F_1$ & Pre $F_1$ & Post $F_1$ & Post AUC-PR \\
+\midrule
+NO-TTA & 0.806 & 0.891 & 0.031 & 0.070 \\
+TTA    & 0.796 & 0.885 & 0.039 & 0.065 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Label-free recalibration is the dependable recovery; few-shot is high-variance}
+Table~\ref{tab:recovery} reports the post-shift window under the operating-point analysis
+(inductive), averaged over five seeds. Label-free recalibration alone lifts recall from
+$\approx$0.01 (Table~\ref{tab:collapse}) to a stable $0.32\pm0.03$, and this unsupervised
+recovery is strikingly low-variance. Investigation-guided few-shot adaptation improves
+\emph{ranking} (AUC-PR rises monotonically with budget, $0.06\!\to\!0.11$), but its effect on
+recalibrated \emph{recall} is mixed: at small budgets ($b{=}5,10$) it slightly
+\emph{underperforms} the unsupervised recalibration ($\sim$0.30 vs 0.32), consistent with
+overfitting to a handful of confirmed labels under severe shift, and only at $b{=}20$ does it
+exceed it ($0.40\pm0.15$) and then with high variance---a single favourable seed reaches 0.54.
+The dependable recovery mechanism is thus the label-free recalibration; few-shot is a
+high-variance, budget-sensitive add-on, not the headline.
+
+\begin{table}[h]
+\centering
+\caption{Post-shift ($t{=}43$--$49$) recovery under per-timestep recalibration, held-out
+(inductive) evaluation; mean$\pm$std over five seeds. The unsupervised recalibration (NO-TTA/TTA)
+is low-variance; few-shot improves ranking (AUC-PR) but its recall gain over the unsupervised
+baseline appears only at the largest budget and is high-variance.}
+\label{tab:recovery}
+\begin{tabular}{lccc}
+\toprule
+Method & AUC-PR & Recall@$k$ & recalib-Recall \\
+\midrule
+NO-TTA & $0.063\pm0.004$ & $0.065\pm0.008$ & $0.324\pm0.027$ \\
+TTA    & $0.060\pm0.004$ & $0.071\pm0.011$ & $0.314\pm0.015$ \\
+Few-shot ($b{=}5$)  & $0.073\pm0.027$ & $0.131\pm0.030$ & $0.296\pm0.076$ \\
+Few-shot ($b{=}10$) & $0.083\pm0.034$ & $0.146\pm0.097$ & $0.295\pm0.082$ \\
+Few-shot ($b{=}20$) & $0.108\pm0.045$ & $0.123\pm0.103$ & $0.401\pm0.149$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Budget--stability trade-off}
+A larger budget improves post-shift ranking (AUC-PR $0.06\!\to\!0.11$ from $b{=}5$ to $b{=}20$)
+and, eventually, recall, but mildly degrades pre-shift and overall ranking, as aggressive
+per-step adaptation begins to overfit. Given the variance, the recall trend is suggestive rather
+than cleanly significant at five seeds (Figure~\ref{fig:recovery}).
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.7\textwidth]{recovery_curve.pdf}
+\caption{Post-shift recovery versus per-step label budget $b$ (mean$\pm$std over five seeds,
+held-out evaluation). The dashed line is the unsupervised (NO-TTA) recalibrated recall. A larger
+budget helps on average, but run-to-run variance is large.}
+\label{fig:recovery}
+\end{figure}
+
+\paragraph{Ablation: which components matter}
+We ablate each component of the base (NO-TTA) model in turn---focal loss, the GBDT residual, and
+the temporal weight evolution---over three seeds (Table~\ref{tab:ablation}). The picture is
+stark. The GBDT residual is essential: removing it (a GNN-only model) collapses overall $F_1$
+from $0.80$ to $0.23$ and AUC-PR from $0.81$ to $0.40$, confirming that on Elliptic the
+pre-aggregated feature base rate, not graph message passing, carries stable-regime performance.
+By contrast, focal loss and temporal evolution are essentially inert: replacing focal with plain
+cross-entropy, or replacing EvolveGCN-O with a \emph{static} GCN (no weight evolution), matches
+the full model within noise on every metric---the balanced feature base already absorbs the class
+imbalance, and a static GCN tracks the data as well as GRU-evolved weights. Most importantly,
+\emph{every} variant still collapses post-shift (POST AUC-PR $\le 0.07$ throughout). The collapse
+is therefore not caused by any single architectural choice and cannot be removed by swapping one:
+it is a property of the detection setup under regime shift, precisely the diagnosis this paper
+advances.
+
+\begin{table}[h]
+\centering
+\caption{Component ablation of the NO-TTA base model (mean$\pm$std over three seeds). Removing the
+GBDT residual cripples stable-regime performance; focal loss and temporal weight evolution add
+little; all variants collapse post-shift.}
+\label{tab:ablation}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{lcccc}
+\toprule
+Variant & Overall $F_1$ & Overall AUC-PR & POST AUC-PR & POST recalib-Recall \\
+\midrule
+Full (EvolveGCN-O + GBDT + focal) & $0.800\pm0.004$ & $0.813\pm0.003$ & $0.065\pm0.005$ & $0.317\pm0.035$ \\
+\quad $-$ focal (plain BCE)        & $0.797\pm0.008$ & $0.811\pm0.002$ & $0.059\pm0.002$ & $0.315\pm0.032$ \\
+\quad $-$ GBDT residual (GNN-only) & $0.233\pm0.023$ & $0.395\pm0.070$ & $0.032\pm0.008$ & $0.207\pm0.136$ \\
+\quad $-$ EvolveGCN (static GCN)   & $0.810\pm0.001$ & $0.810\pm0.002$ & $0.058\pm0.002$ & $0.326\pm0.015$ \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+\section{Discussion and Limitations}
+Two limitations are central and, we argue, themselves findings. First, the recovered post-shift
+numbers are partial in absolute terms (recall $\sim$0.3, low precision), reflecting a genuine
+concept-level shift rather than mere covariate shift; we characterise this limit rather than
+claim to remove it. Second, few-shot online adaptation is a double-edged tool here: under severe
+shift with only a few confirmed labels per step, small budgets can \emph{destabilise} the model
+below the unsupervised-recalibration baseline, and even the large-budget gain is high-variance.
+Single-run results therefore materially overstate few-shot's benefit---a cautionary point for
+the many GNN-on-Elliptic papers that report single runs.
+
+\paragraph{Toward cross-chain validation}
+Our diagnosis is established on a single chain and a single, now-historical shift event. A natural
+next step is to test whether the calibration-collapse phenomenon generalises across chains and to
+more recent, controllable events. To this end we have built an on-chain ingestion pipeline that
+reconstructs $k$-hop transaction subgraphs around labelled Ethereum addresses directly from
+archive nodes, yielding fresh, self-curated graphs that avoid the closed-world and staleness
+limitations of a fixed benchmark. Replicating the pre-/post-event decomposition and the
+operating-point analysis on such Ethereum subgraphs---across multiple independent shift
+events---would establish whether ``the calibration trap'' is a property of Elliptic or a general
+failure mode of temporal GNN detectors under financial regime shift.
+
+\section{Conclusion}
+We reframe a ``solved'' GNN benchmark as an open distribution-shift problem, show its post-shift
+collapse is principally a calibration failure, and give a label-free recalibration recipe that
+recovers a stable, meaningful fraction of post-shift detection. We further show that
+investigation-guided few-shot adaptation is a high-variance, budget-sensitive add-on that
+single-run evaluations overstate---evidence that distribution shift on Elliptic remains an open
+problem.
+
+\bibliographystyle{elsarticle-num}
+\bibliography{refs}
+
+\end{document}

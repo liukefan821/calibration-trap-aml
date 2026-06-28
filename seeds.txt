@@ -1,0 +1,6 @@
+# One Ethereum address per line. Lines starting with '#' are ignored.
+# Replace these with phishing-labelled seed addresses from the XBlock dataset
+# (http://xblock.pro/ethereum/) once you start the self-built ETH subgraph.
+# The two below are well-known public addresses, just to smoke-test the fetcher.
+0xd8da6bf26964af9d7eed9e03e53415d37aa96045
+0xde0b295669a9fd93d5f28d9ec85e40f4cb697bae

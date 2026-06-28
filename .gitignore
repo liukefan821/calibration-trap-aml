@@ -1,0 +1,15 @@
+data/
+*.mat
+.venv/
+__pycache__/
+*.pyc
+*.aux
+*.log
+*.out
+*.bbl
+*.blg
+*.synctex.gz
+.DS_Store
+seed_results.txt
+notta_seeds.txt
+ablation_results.txt
